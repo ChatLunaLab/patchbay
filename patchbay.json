@@ -19,6 +19,11 @@
       "description": "Prepare tables extended while the driver was still starting; also installed as minato"
     },
     {
+      "name": "@cordisjs/plugin-database-sqlite",
+      "version": "5.2.0",
+      "description": "Configure WAL journal mode (configurable via journalMode) and synchronous=FULL on start"
+    },
+    {
       "name": "@cordisjs/plugin-http",
       "version": "1.5.2",
       "description": "Use resolveIntercept, which Cordis 4 renamed from resolveConfig; merge request headers per name, send the global FormData as multipart, and enforce a 5-second WebSocket close deadline",
@@ -29,9 +34,17 @@
       ]
     },
     {
+      "name": "@cordisjs/plugin-include",
+      "version": "1.2.0",
+      "description": "Persist same-parent sibling reorders through the include journal",
+      "fixes": [
+        "ChatLunaLab/v2-mirror#446"
+      ]
+    },
+    {
       "name": "@cordisjs/plugin-loader",
       "version": "1.0.0-rc.9",
-      "description": "Load prelude entries first and plugins one at a time"
+      "description": "Load prelude entries first and plugins one at a time; report same-parent sibling reorders to include"
     },
     {
       "name": "@cordisjs/plugin-server",
@@ -46,7 +59,7 @@
     {
       "name": "@koishijs/core",
       "version": "4.18.11",
-      "description": "Run Koishi on Cordis 4; also installed as koishi. Inject shapes are normalized by the @satorijs/core patch. A group message for a bot that is not the channel's assignee emits attach-unassigned after the user is loaded instead of being dropped. Keeps Koishi 4's synchronous ctx.chain",
+      "description": "Run Koishi on Cordis 4; also installed as koishi. Inject shapes are normalized by the @satorijs/core patch. A group message for a bot that is not the channel's assignee emits attach-unassigned after the user is loaded instead of being dropped. Keeps Koishi 4's synchronous ctx.chain and reuses a host i18n service when provided",
       "fixes": [
         "ChatLunaLab/boilerplate#12",
         "ChatLunaLab/v2-mirror#28",

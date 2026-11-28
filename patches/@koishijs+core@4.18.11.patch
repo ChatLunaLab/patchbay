@@ -912,7 +912,7 @@ index b99cd02..63ca3a9 100644
    static {
      __name(this, "I18n");
    }
-+  // chatluna: resolve `this.ctx` to the calling plugin so its registrations are disposed with it.
++  static [Symbol.for("chatluna.koishi.shared-i18n")] = true;
 +  [cordisSymbols.tracker] = { property: "ctx" };
    _data = {};
    _presets = {};
@@ -1018,7 +1018,7 @@ index b99cd02..63ca3a9 100644
        delete this._data[name];
        this.ctx.emit("internal/schema", name);
      });
-@@ -2272,6 +2434,106 @@ var SchemaService = class {
+@@ -2272,6 +2434,108 @@ var SchemaService = class {
  // src/context.ts
  import { Adapter as Adapter2, Bot as Bot3, Element, h as h6, HTTP as HTTP2, Logger as Logger5, MessageEncoder, Messenger, Quester, Schema as Schema6, segment, Universal as Universal5, z } from "@satorijs/core";
  import { resolveConfig } from "cordis";
@@ -1115,7 +1115,9 @@ index b99cd02..63ca3a9 100644
 +  ctx.provide("$filter", new FilterService(ctx));
 +  ctx.provide("schema", new SchemaService(ctx));
 +  ctx.provide("$processor", new Processor(ctx));
-+  ctx.provide("i18n", new I18n(ctx, config.i18n));
++  const i18n = ctx.get("i18n", false);
++  if (i18n) i18n.locales = LocaleTree.from(config.i18n.locales);
++  else ctx.provide("i18n", new I18n(ctx, config.i18n));
 +  ctx.provide("$commander", new Commander(ctx, config));
 +  // chatluna: `http`/`server` come from @cordisjs/plugin-http and
 +  // @cordisjs/plugin-server mounted by the host, `model` from the manifest's

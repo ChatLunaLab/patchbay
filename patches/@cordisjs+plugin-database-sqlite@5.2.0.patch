@@ -1,0 +1,58 @@
+diff --git a/lib/index.d.ts b/lib/index.d.ts
+index 33b9c51..08c3eef 100644
+--- a/lib/index.d.ts
++++ b/lib/index.d.ts
+@@ -49,6 +49,7 @@ export declare class SQLiteDriver extends Driver<SQLiteDriver.Config> {
+ export declare namespace SQLiteDriver {
+     interface Config {
+         path: string;
++        journalMode?: 'wal' | 'delete';
+     }
+     const Config: z<Config>;
+ }
+diff --git a/lib/index.js b/lib/index.js
+index cc28043..164157b 100644
+--- a/lib/index.js
++++ b/lib/index.js
+@@ -7,10 +7,10 @@ import { bufferToUuid, Driver as Driver2, Eval, executeUpdate, Field as Field2,
+ import { escapeId as escapeId2 } from "@cordisjs/sql-utils";
+ 
+ // src/locales/en-US.yml
+-var en_US_default = { path: "Database path." };
++var en_US_default = { path: "Database path.", journalMode: "Use WAL on local disks and delete on network filesystems. SQLite runs on the main thread; use PostgreSQL for concurrent load." };
+ 
+ // src/locales/zh-CN.yml
+-var zh_CN_default = { path: "数据库路径。" };
++var zh_CN_default = { path: "数据库路径。", journalMode: "本地磁盘使用 WAL；网络文件系统请选 delete。SQLite 在主线程执行，高并发请使用 PostgreSQL。" };
+ 
+ // src/builder.ts
+ import { Builder, escapeId } from "@cordisjs/sql-utils";
+@@ -287,6 +287,18 @@ var SQLiteDriver = class extends Driver2 {
+     }
+     const { DatabaseSync } = await import("node:sqlite");
+     this.db = new DatabaseSync(this.path);
++    const mode = this.path === ":memory:" ? "memory" : this.config.journalMode ?? "wal";
++    try {
++      const journal = this.db.prepare(`PRAGMA journal_mode = ${mode}`).get()?.journal_mode;
++      this.db.exec("PRAGMA synchronous = FULL");
++      const synchronous = this.db.prepare("PRAGMA synchronous").get()?.synchronous;
++      if (journal !== mode || synchronous !== 2) {
++        throw new Error(`SQLite refused journal mode ${mode} or synchronous=FULL`);
++      }
++    } catch (error) {
++      this.db?.close();
++      throw error;
++    }
+     this.db.function("regexp", (pattern, str) => +new RegExp(pattern).test(str));
+     this.db.function("regexp2", (pattern, str, flags) => +new RegExp(pattern, flags).test(str));
+     this.db.function("json_array_contains", (array, value) => +JSON.parse(array).includes(JSON.parse(value)));
+@@ -582,7 +594,8 @@ var SQLiteDriver = class extends Driver2 {
+ };
+ ((SQLiteDriver2) => {
+   SQLiteDriver2.Config = z.object({
+-    path: z.string().role("path").required()
++    path: z.string().role("path").required(),
++    journalMode: z.union(["wal", "delete"]).default("wal")
+   }).i18n({
+     "en-US": en_US_default,
+     "zh-CN": zh_CN_default

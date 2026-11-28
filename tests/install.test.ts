@@ -68,6 +68,25 @@ describe('real installs', { timeout: 300_000 }, () => {
     assert.equal(run(dir, 'npx', ['patchbay', 'apply']), '', 'a second apply finds nothing to do')
   })
 
+  test('include persists sibling order and reconciles external file edits', () => {
+    const dir = project()
+    writeFileSync(join(dir, 'package.json'), JSON.stringify({
+      name: 'fixture',
+      private: true,
+      type: 'module',
+      dependencies: {
+        '@cordisjs/plugin-include': '1.2.0',
+        '@cordisjs/plugin-loader': '1.0.0-rc.9',
+        cordis: '4.0.0-rc.12'
+      },
+      devDependencies: { '@chatluna/patchbay': `file:${tarball}` }
+    }))
+    run(dir, 'node', [PATCHBAY, 'sync', '--pm', 'npm'])
+    run(dir, 'npm', ['install'])
+    cpSync(join(ROOT, 'tests/fixtures/include-order.mjs'), join(dir, 'include-order.mjs'))
+    run(dir, 'node', ['include-order.mjs'])
+  })
+
   // npm also covers the nested overrides that keep @satorijs/core off cordis 3.
   test('satori adapters run on cordis 4', () => {
     const dir = mkdtempSync(join(tmpdir(), 'patchbay-satori-'))

@@ -10,8 +10,20 @@ index 2ae7a04..0ade21f 100644
      data: EntryOptions[];
      constructor(ctx: Context, tree: EntryTree);
      get context(): Context;
+diff --git a/lib/config/tree.d.ts b/lib/config/tree.d.ts
+index b566f17..56867e9 100644
+--- a/lib/config/tree.d.ts
++++ b/lib/config/tree.d.ts
+@@ -22,6 +22,7 @@ export interface EntryChange {
+     id: string;
+     group: EntryGroup;
+     from?: EntryGroup;
++    reordered?: boolean;
+     options?: EntryOptions;
+     legacy?: EntryOptions;
+ }
 diff --git a/lib/index.js b/lib/index.js
-index 1e2197d..688f658 100644
+index 1e2197d..1ce7f3e 100644
 --- a/lib/index.js
 +++ b/lib/index.js
 @@ -175,6 +175,7 @@ var EntryGroup = class {
@@ -59,7 +71,32 @@ index 1e2197d..688f658 100644
        }
      }));
    }
-@@ -864,14 +885,18 @@ var Loader = class extends EntryTree {
+@@ -465,18 +486,22 @@ var EntryTree = class _EntryTree {
+     const legacy = { ...entry.options };
+     const issues = validateOptions(Entry.merge({ ...legacy }, options), _EntryTree.sep, true);
+     if (issues.length) throw new EntryValidationError(issues);
++    let reordered = false;
+     if (parent !== void 0) {
+       const target = this.resolveGroup(parent);
++      const previous = source.data.indexOf(entry.options);
+       source.unlink(entry.options);
+       target.data.splice(position ?? Infinity, 0, entry.options);
+       entry.parent = target;
++      reordered = target === source && target.data.indexOf(entry.options) !== previous;
+     }
+-    const task = entry.update(options, false, true);
++    const placementOnly = reordered && !Object.keys(options).length;
++    const task = placementOnly ? void 0 : entry.update(options, false, true);
+     if (entry.parent.tree !== source.tree) {
+       source.tree.commit({ id: legacy.id, group: source, legacy });
+     }
+     const from = entry.parent === source ? void 0 : source;
+-    entry.parent.tree.commit({ id: legacy.id, group: entry.parent, from, options: entry.options, legacy });
++    entry.parent.tree.commit({ id: legacy.id, group: entry.parent, from, reordered, options: entry.options, legacy });
+     return task;
+   }
+   import(name, getOuterStack) {
+@@ -864,14 +889,18 @@ var Loader = class extends EntryTree {
        if (!fiber.entry || fiber.parent.fiber?.entry === fiber.entry) return config2;
        sources.set(fiber, config2);
        if (fiber.runtime.callback[EntryGroup.key]) return config2;

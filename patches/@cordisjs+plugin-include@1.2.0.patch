@@ -1,0 +1,156 @@
+diff --git a/lib/index.js b/lib/index.js
+index fb1732e..ab4d7c4 100644
+--- a/lib/index.js
++++ b/lib/index.js
+@@ -48,6 +48,7 @@ function mergeRecords(older, newer) {
+     created: older.created,
+     parent: relocated ? newer.parent : older.parent,
+     position: relocated ? newer.position : older.position,
++    order: relocated ? newer.order : older.order,
+     changes: { ...older.changes, ...newer.changes }
+   };
+ }
+@@ -56,6 +57,15 @@ function merge(journal, id, record2) {
+   const merged = mergeRecords(journal.get(id), record2);
+   if (merged) {
+     journal.set(id, merged);
++    if (record2.order) {
++      for (const [entryId, pending] of journal) {
++        if (pending.kind !== "upsert" || pending.parent !== record2.parent) continue;
++        const position = record2.order.indexOf(entryId);
++        if (position < 0) continue;
++        pending.order = record2.order;
++        pending.position = position;
++      }
++    }
+   } else {
+     journal.delete(id);
+   }
+@@ -73,8 +83,9 @@ function record(journal, change, parent) {
+   merge(journal, id, {
+     kind: "upsert",
+     created: false,
+-    parent: change.from ? parent : void 0,
++    parent: change.from || change.reordered ? parent : void 0,
+     position,
++    order: change.reordered ? change.group.data.map((entry) => entry.id) : void 0,
+     changes: diffOptions(legacy, options)
+   });
+ }
+@@ -118,6 +129,38 @@ function place(data, options, parent, position) {
+   return true;
+ }
+ __name(place, "place");
++function applyOrder(list, record2, journal, filter = () => true) {
++  const wanted = new Set(record2.order);
++  const siblings = list.filter((entry) => wanted.has(entry.id));
++  const entries = new Map(siblings.map((entry) => [entry.id, entry]));
++  if (entries.size !== siblings.length) return;
++  const moving = new Set(record2.order.filter((id) => {
++    const pending = journal.get(id);
++    return pending?.kind === "upsert" && pending.parent === record2.parent && pending.order && filter(id, null);
++  }));
++  const next = siblings.filter((entry) => !moving.has(entry.id));
++  let anchor;
++  for (const id of [...wanted].reverse()) {
++    const entry = entries.get(id);
++    if (!entry) continue;
++    if (moving.has(id)) next.splice(anchor ? next.indexOf(anchor) : next.length, 0, entry);
++    anchor = entry;
++  }
++  let index = 0;
++  for (let slot = 0; slot < list.length; slot++) {
++    if (wanted.has(list[slot].id)) list[slot] = next[index++];
++  }
++}
++function applyOrders(journal, locate, filter = () => true) {
++  const ordered = new Set();
++  for (const [id, record2] of journal) {
++    if (!record2.order?.length || !filter(id, null)) continue;
++    const entry = locate(id);
++    if (!entry || entry.parent !== record2.parent || ordered.has(entry.list)) continue;
++    applyOrder(entry.list, record2, journal, filter);
++    ordered.add(entry.list);
++  }
++}
+ function applyJournal(data, journal, filter = () => true, warn = () => {
+ }) {
+   for (const [id, record2] of journal) {
+@@ -145,6 +188,8 @@ function applyJournal(data, journal, filter = () => true, warn = () => {
+       }
+     }
+   }
++  const entries = flatten(data);
++  applyOrders(journal, (id) => entries.get(id), filter);
+   return data;
+ }
+ __name(applyJournal, "applyJournal");
+@@ -179,11 +224,16 @@ function reconcile(journal, base, theirs, fileOwned) {
+       conflicts.push({ id, reason: `key "${key}" modified both in file and at runtime` });
+       delete record2.changes[key];
+     }
+-    if (record2.parent !== void 0 && b && t.parent !== b.parent && t.parent !== record2.parent) {
++    const parent = record2.parent;
++    if (parent !== void 0 && b && (t.parent !== b.parent && t.parent !== parent || orderConflict(id, record2, b, t))) {
+       conflicts.push({ id, reason: "moved both in file and at runtime" });
++      for (const pending of journal.values()) {
++        if (pending.order && pending.parent === parent) pending.order = pending.order.filter((item) => item !== id);
++      }
+       record2.parent = void 0;
++      record2.order = void 0;
+     }
+-    const moved = record2.parent !== void 0 && record2.parent !== t.parent;
++    const moved = record2.parent !== void 0 && (record2.parent !== t.parent || record2.order?.length);
+     if (!Object.keys(record2.changes).length && !moved) {
+       journal.delete(id);
+     }
+@@ -191,6 +241,16 @@ function reconcile(journal, base, theirs, fileOwned) {
+   return conflicts;
+ }
+ __name(reconcile, "reconcile");
++function orderConflict(id, record2, base, file) {
++  if (!record2.order || base.parent !== file.parent || record2.parent !== file.parent) return false;
++  const baseIds = base.list.map((entry) => entry.id);
++  const fileIds = file.list.map((entry) => entry.id);
++  const fileSet = new Set(fileIds);
++  const common = new Set(baseIds.filter((id2) => fileSet.has(id2) && record2.order.includes(id2)));
++  const position = (ids) => ids.filter((id2) => common.has(id2)).indexOf(id);
++  const current = position(fileIds);
++  return current !== position(baseIds) && current !== position(record2.order);
++}
+ 
+ // src/patch.ts
+ function randomId(used) {
+@@ -374,6 +434,12 @@ function routeJournal(journal, data, patches, warn) {
+       patched = true;
+     }
+   }
++  applyOrders(journal, (id) => {
++    const owner = index.entry(id);
++    const { list, parent } = container(owner);
++    const current = flatten(list).get(id);
++    if (current) return { list: current.list, parent: current.parent ?? parent };
++  });
+   return patched;
+ }
+ __name(routeJournal, "routeJournal");
+@@ -478,6 +544,7 @@ function seek(root, path, mapRange) {
+ }
+ __name(seek, "seek");
+ var Include = class extends EntryTree {
++  static [Symbol.for("chatluna.include.sibling-order")] = true;
+   constructor(ctx, config) {
+     super(ctx);
+     this.config = config;
+diff --git a/lib/journal.d.ts b/lib/journal.d.ts
+index 37082db..2b274da 100644
+--- a/lib/journal.d.ts
++++ b/lib/journal.d.ts
+@@ -17,6 +17,7 @@ export declare namespace JournalRecord {
+         parent: string | null | undefined;
+         /** Index within `parent`; only meaningful alongside a `parent`. */
+         position: number;
++        order?: string[];
+         /**
+          * Per-key delta relative to the options the entry had when the change
+          * was reported; `undefined` deletes a key. Collected at report time: the

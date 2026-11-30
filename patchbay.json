@@ -129,10 +129,11 @@
     {
       "name": "koishi-plugin-adapter-onebot",
       "version": "6.9.5",
-      "description": "Import Satori directly and inject http, satori and timer; mark friend_recall as a direct channel like private messages; carry a non-empty group_name as the guild and channel name on group messages",
+      "description": "Import Satori directly and inject http, satori and timer; mark friend_recall as a direct channel like private messages; carry a non-empty group_name as the guild and channel name on group messages; exclude SnowLuma dataline device contacts from getFriendList and omit synthetic q.qlogo.cn avatars for them",
       "fixes": [
         "ChatLunaLab/v2-mirror#159",
-        "ChatLunaLab/v2-mirror#294"
+        "ChatLunaLab/v2-mirror#294",
+        "ChatLunaLab/v2-mirror#600"
       ]
     }
   ],

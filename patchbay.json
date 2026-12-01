@@ -99,7 +99,7 @@
     {
       "name": "@satorijs/adapter-qq",
       "version": "4.14.1",
-      "description": "Decode official QQ group_openid targets, ARK cards, nested chat records and index-only quotes; keep absolute channel image URLs and literal markup in guild text; resolve the C2C upload recipient from the outbound channel so proactive private media uploads work",
+      "description": "Decode official QQ group_openid targets, ARK cards, nested chat records and index-only quotes; keep absolute channel image URLs and literal markup in guild text; resolve the C2C upload recipient from the outbound channel; complete group management (member list, batch kick, blacklist, batch mute), real user profiles, command panels and menus with updateCommands sync, join-approval strategies, interaction dispatch by type, per-scene passive windows, webhook Ed25519 seed derivation, and a gated deleteMessage fallback",
       "fixes": [
         "ChatLunaLab/v2-mirror#84",
         "ChatLunaLab/v2-mirror#93",

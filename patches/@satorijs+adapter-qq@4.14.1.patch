@@ -1,5 +1,5 @@
 diff --git a/lib/bot/index.d.ts b/lib/bot/index.d.ts
-index 61837ef..eea2da1 100644
+index 61837ef..3dd0842 100644
 --- a/lib/bot/index.d.ts
 +++ b/lib/bot/index.d.ts
 @@ -16,10 +16,12 @@ export declare class QQBot<C extends Context = Context, T extends QQBot.Config =
@@ -15,8 +15,34 @@ index 61837ef..eea2da1 100644
      getAccessToken(): Promise<string>;
      getLogin(): Promise<Universal.Login>;
      createDirectChannel(id: string): Promise<{
+@@ -28,13 +30,25 @@ export declare class QQBot<C extends Context = Context, T extends QQBot.Config =
+     }>;
+     deleteMessage(channelId: string, messageId: string): Promise<void>;
+     getGuild(guildId: string): Promise<Universal.Guild>;
++    getUser(userId: string): Promise<Universal.User>;
+     getGuildMember(guildId: string, userId: string): Promise<Universal.GuildMember>;
++    getGuildMemberList(guildId: string, next?: string): Promise<Universal.List<Universal.GuildMember>>;
++    kickGuildMember(guildId: string, userId: string): Promise<void>;
+     muteGuildMember(guildId: string, userId: string, duration: number): Promise<void>;
+     guildMemberRequestMap: Map<string, {
+         guildId: string;
+         userId: string;
+     }>;
+     handleGuildMemberRequest(messageId: string, approve: boolean, comment?: string): Promise<void>;
++    static panelRemark: string;
++    static panelItemCaps: {
++        panels: number;
++        items: number;
++        name: number;
++        desc: number;
++    };
++    updateCommands(commands: Universal.Command[]): Promise<void>;
++    private syncCommandPanels;
+ }
+ export declare namespace QQBot {
+     interface BaseConfig extends QQ.Options {
 diff --git a/lib/index.cjs b/lib/index.cjs
-index 4e1bd28..5cba44c 100644
+index 4e1bd28..4762bc3 100644
 --- a/lib/index.cjs
 +++ b/lib/index.cjs
 @@ -293,6 +293,7 @@ var decodeGuildMember = /* @__PURE__ */ __name((member) => ({
@@ -126,7 +152,48 @@ index 4e1bd28..5cba44c 100644
    message.elements = import_core.h.parse(message.content);
    message.elements = import_core.h.transform(message.elements, {
      text: /* @__PURE__ */ __name((attrs) => import_core.h.unescape(attrs.content), "text")
-@@ -607,17 +627,28 @@ var WsClient = class extends import_core2.Adapter.WsClient {
+@@ -533,8 +553,8 @@ async function adaptSession(bot, input) {
+     session.guildId = input.d.group_openid;
+     session.operatorId = input.d.op_member_openid;
+   } else if (input.t === "INTERACTION_CREATE") {
+-    session.type = "interaction/button";
+-    session.userId = input.d.group_member_openid ?? input.d.user_openid ?? input.d.data.resolved.user_id;
++    session.type = input.d.type === 11 ? "interaction/button" : "interaction";
++    session.userId = input.d.group_member_openid ?? input.d.user_openid ?? input.d.data.resolved?.user_id;
+     if (input.d.chat_type === 1 /* GROUP */) {
+       session.guildId = input.d.group_openid;
+       session.channelId = input.d.group_openid;
+@@ -546,13 +566,22 @@ async function adaptSession(bot, input) {
+       session.isDirect = true;
+       session.channelId = session.userId;
+     }
+-    session.event.button = {
+-      id: input.d.data.resolved.button_id,
+-      // @ts-ignore
+-      data: input.d.data.resolved.button_data
+-    };
+-    if (!bot.config.manualAcknowledge) bot.internal.acknowledgeInteraction(input.d.id, { code: 0 }).catch(() => {
+-    });
++    if (input.d.data.resolved) {
++      session.event.button = {
++        id: input.d.data.resolved.button_id,
++        // @ts-ignore
++        data: input.d.data.resolved.button_data
++      };
++    }
++    if (!bot.config.manualAcknowledge) {
++      bot.internal.acknowledgeInteraction(input.d.id, { code: 0 }).catch((e) => {
++        if (bot.http.isError(e) && e.response) {
++          bot.logger.warn(`PUT /interactions/${input.d.id} response: %o, trace id: %s`, e.response.data, e.response.headers.get("x-tps-trace-id"));
++        } else {
++          bot.logger.warn("failed to acknowledge interaction %s: %s", input.d.id, e);
++        }
++      });
++    }
+   } else if (input.t === "GUILD_MEMBER_ADD" || input.t === "GUILD_MEMBER_DELETE" || input.t === "GUILD_MEMBER_UPDATE") {
+     session.type = {
+       GUILD_MEMBER_ADD: "guild-member-added",
+@@ -607,17 +636,28 @@ var WsClient = class extends import_core2.Adapter.WsClient {
    _ping;
    _acked = true;
    async prepare() {
@@ -164,7 +231,89 @@ index 4e1bd28..5cba44c 100644
    }
    heartbeat() {
      if (!this._acked) {
-@@ -1313,7 +1344,7 @@ var QQMessageEncoder = class extends import_core4.MessageEncoder {
+@@ -804,6 +844,19 @@ GroupInternal.define(false, {
+   "/v2/groups/{channel.id}/members/{user.id}": {
+     GET: "getGuildMember"
+   },
++  "/v2/groups/{channel.id}/members": {
++    GET: "getGuildMembers"
++  },
++  "/v2/groups/{channel.id}/batch_remove_members": {
++    POST: "removeGuildMembers"
++  },
++  "/v2/groups/{channel.id}/member_blacklist": {
++    GET: "getGuildMemberBlacklist",
++    POST: "updateGuildMemberBlacklist"
++  },
++  "/v2/users/{user.id}/info": {
++    GET: "getUserInfo"
++  },
+   "/v2/groups/{channel.id}/join_request_list": {
+     GET: "getGuildJoinRequestList"
+   },
+@@ -852,6 +905,39 @@ GroupInternal.define(false, {
+   },
+   "/gateway/bot": {
+     GET: "getGatewayBot"
++  },
++  "/v2/panels": {
++    GET: "getPanels",
++    POST: "createPanel"
++  },
++  "/v2/panels/{panel.id}": {
++    GET: "getPanel",
++    PUT: "updatePanel",
++    DELETE: "deletePanel"
++  },
++  "/v2/panels/{panel.id}/target": {
++    PUT: "updatePanelTarget"
++  },
++  "/v2/menu": {
++    GET: "getMenu",
++    PUT: "updateMenu"
++  },
++  "/v2/groups/join_approval_strategy": {
++    GET: "getJoinApprovalStrategies",
++    POST: "createJoinApprovalStrategy"
++  },
++  "/v2/groups/join_approval_strategy/{strategy.id}": {
++    PATCH: "updateJoinApprovalStrategy",
++    DELETE: "deleteJoinApprovalStrategy"
++  },
++  "/v2/groups/join_approval_strategy/{strategy.id}/execute": {
++    POST: "executeJoinApprovalStrategy"
++  },
++  "/v2/groups/join_approval_strategy/{strategy.id}/whitelist_users": {
++    POST: "updateJoinApprovalWhitelist"
++  },
++  "/v2/generate_url_link": {
++    POST: "generateUrlLink"
+   }
+ });
+ GroupInternal.define(false, {
+@@ -1150,6 +1236,7 @@ var QQGuildMessageEncoder = class extends import_core4.MessageEncoder {
+   }
+ };
+ var MSG_TIMEOUT = 5 * 60 * 1e3 - 2e3;
++var GROUP_MSG_TIMEOUT = 60 * 60 * 1e3 - 2e3;
+ var QQMessageEncoder = class extends import_core4.MessageEncoder {
+   static {
+     __name(this, "QQMessageEncoder");
+@@ -1172,11 +1259,11 @@ var QQMessageEncoder = class extends import_core4.MessageEncoder {
+     }
+     this.trimButtons();
+     let msg_id, msg_seq, event_id;
+-    if (this.options?.session?.messageId && Date.now() - this.options.session.timestamp < MSG_TIMEOUT) {
++    if (this.options?.session?.messageId && Date.now() - this.options.session.timestamp < GROUP_MSG_TIMEOUT) {
+       this.options.session["seq"] ||= 0;
+       msg_id = this.options.session.messageId;
+       msg_seq = ++this.options.session["seq"];
+-    } else if (this.options?.session?.qq?.["id"] && Date.now() - this.options.session.timestamp < MSG_TIMEOUT) {
++    } else if (this.options?.session?.qq?.["id"] && Date.now() - this.options.session.timestamp < GROUP_MSG_TIMEOUT) {
+       event_id = this.options.session.qq["id"];
+     }
+     if (this.passiveId) msg_id = this.passiveId;
+@@ -1313,7 +1400,7 @@ var QQMessageEncoder = class extends import_core4.MessageEncoder {
            data.file_data = fileDataBase64 ?? fileData.toString("base64");
          }
          if (this.session.isDirect) {
@@ -173,7 +322,7 @@ index 4e1bd28..5cba44c 100644
          } else {
            res = await this.bot.internal.sendFileGuild(this.session.channelId, data);
          }
-@@ -1335,7 +1366,7 @@ var QQMessageEncoder = class extends import_core4.MessageEncoder {
+@@ -1335,7 +1422,7 @@ var QQMessageEncoder = class extends import_core4.MessageEncoder {
      const sha1 = import_crypto.default.createHash("sha1").update(fileData).digest("hex");
      let uploadInfo;
      if (this.session.isDirect) {
@@ -182,7 +331,7 @@ index 4e1bd28..5cba44c 100644
          file_type: fileType,
          file_size: fileData.length,
          file_name: fileName,
-@@ -1362,13 +1393,13 @@ var QQMessageEncoder = class extends import_core4.MessageEncoder {
+@@ -1362,13 +1449,13 @@ var QQMessageEncoder = class extends import_core4.MessageEncoder {
          md5: import_crypto.default.createHash("md5").update(buffer).digest("hex")
        };
        if (this.session.isDirect) {
@@ -198,7 +347,40 @@ index 4e1bd28..5cba44c 100644
          upload_id: uploadInfo.upload_id,
          srv_send_msg: !!send
        });
-@@ -2195,6 +2226,7 @@ var QQBot = class extends import_core7.Bot {
+@@ -2159,11 +2246,12 @@ var HttpServer = class extends import_core6.Adapter {
+   }
+   getPrivateKey(secret) {
+     const seedSize = 32;
+-    let seed = secret;
+-    if (seed.length < seedSize) {
+-      seed = seed + seed.slice(0, seedSize - seed.length);
++    const bytes = new TextEncoder().encode(secret);
++    const seed = new Uint8Array(seedSize);
++    for (let i = 0; i < seedSize; i++) {
++      seed[i] = bytes[i % bytes.length];
+     }
+-    return new TextEncoder().encode(seed);
++    return seed;
+   }
+   async verify(privateKey, header, body) {
+     const sig = import_core6.Binary.fromHex(header["x-signature-ed25519"]);
+@@ -2181,6 +2269,15 @@ var HttpServer = class extends import_core6.Adapter {
+ })(HttpServer || (HttpServer = {}));
+ 
+ // src/bot/index.ts
++function decodeGroupMember(appId, data) {
++  return {
++    user: { id: data.member_openid, name: data.username, avatar: `https://q.qlogo.cn/qqapp/${appId}/${data.member_openid}/640` },
++    name: data.username,
++    roles: [{ id: data.member_role }],
++    joinedAt: new Date(data.joined_at).getTime()
++  };
++}
++__name(decodeGroupMember, "decodeGroupMember");
+ var QQBot = class extends import_core7.Bot {
+   static {
+     __name(this, "QQBot");
+@@ -2195,6 +2292,7 @@ var QQBot = class extends import_core7.Bot {
    http;
    _token;
    _timer;
@@ -206,7 +388,7 @@ index 4e1bd28..5cba44c 100644
    constructor(ctx, config) {
      super(ctx, config, "qq");
      let endpoint = config.endpoint;
-@@ -2246,7 +2278,7 @@ var QQBot = class extends import_core7.Bot {
+@@ -2246,7 +2344,7 @@ var QQBot = class extends import_core7.Bot {
        this._token = result.data.access_token;
        this.http.config.headers.Authorization = `QQBot ${this._token}`;
        this._timer = setTimeout(() => {
@@ -215,7 +397,7 @@ index 4e1bd28..5cba44c 100644
        }, (result.data.expires_in - 40) * 1e3);
      } catch (e) {
        if (!this.ctx.http.isError(e) || !e.response) throw e;
-@@ -2254,12 +2286,24 @@ var QQBot = class extends import_core7.Bot {
+@@ -2254,12 +2352,24 @@ var QQBot = class extends import_core7.Bot {
        throw e;
      }
    }
@@ -243,22 +425,443 @@ index 4e1bd28..5cba44c 100644
    async getLogin() {
      return this.toJSON();
    }
-@@ -2273,6 +2317,10 @@ var QQBot = class extends import_core7.Bot {
+@@ -2267,9 +2377,14 @@ var QQBot = class extends import_core7.Bot {
+     return { id, type: import_core7.Universal.Channel.Type.DIRECT };
+   }
+   async deleteMessage(channelId, messageId) {
++    // group and C2C openids share one format, so the route cannot be told from
++    // the id; fall back to the C2C route only when the group route rejects the
++    // target itself, and rethrow permission/timeout/auditing errors
+     try {
+       await this.internal.deleteMessage(channelId, messageId);
+     } catch (e) {
++      if (!this.http.isError(e) || !e.response) throw e;
++      if (e.response.status !== 404 && e.response.data?.code !== 40061001) throw e;
        await this.internal.deletePrivateMessage(channelId, messageId);
      }
    }
-+  // Group and C2C openids carry no profile endpoint; the avatar is derived from appid + openid.
-+  async getUser(userId) {
-+    return { id: userId, avatar: `https://q.qlogo.cn/qqapp/${this.config.id}/${userId}/640` };
-+  }
-   async getGuild(guildId) {
+@@ -2277,15 +2392,35 @@ var QQBot = class extends import_core7.Bot {
      const data = await this.internal.getGuildInfo(guildId);
      return { id: data.group_openid, name: data.group_name };
+   }
++  // the user info route requires an existing friend/chat relationship, so
++  // fall back to the derived avatar when it rejects the openid
++  async getUser(userId) {
++    const fallback = { id: userId, avatar: `https://q.qlogo.cn/qqapp/${this.config.id}/${userId}/640` };
++    try {
++      const data = await this.internal.getUserInfo(userId);
++      return {
++        id: userId,
++        name: data.username,
++        avatar: data.avatar || fallback.avatar
++      };
++    } catch {
++      return fallback;
++    }
++  }
+   async getGuildMember(guildId, userId) {
+     const data = await this.internal.getGuildMember(guildId, userId);
++    return decodeGroupMember(this.config.id, data);
++  }
++  async getGuildMemberList(guildId, next) {
++    const data = await this.internal.getGuildMembers(guildId, { cursor: next });
+     return {
+-      user: { id: data.member_openid, name: data.username, avatar: `https://q.qlogo.cn/qqapp/${this.config.id}/${data.member_openid}/640` },
+-      name: data.username,
+-      roles: [{ id: data.member_role }],
+-      joinedAt: new Date(data.joined_at).getTime()
++      data: data.members.map((member) => decodeGroupMember(this.config.id, member)),
++      next: data.next_cursor || void 0
+     };
+   }
++  async kickGuildMember(guildId, userId) {
++    await this.internal.removeGuildMembers(guildId, { member_openids: [userId] });
++  }
+   async muteGuildMember(guildId, userId, duration) {
+     await this.internal.updateRestrictChatSetting(guildId, {
+       members: [{
+@@ -2306,6 +2441,75 @@ var QQBot = class extends import_core7.Bot {
+     });
+     this.guildMemberRequestMap.delete(messageId);
+   }
++  // managed panels are owned statelessly: the remark sentinel is the only
++  // ownership marker, so panels created by hand or other tools are never
++  // touched, and ownership survives restarts without local persistence
++  static panelRemark = "chatluna-managed";
++  static panelItemCaps = { panels: 20, items: 20, name: 14, desc: 30 };
++  async updateCommands(commands) {
++    const caps = QQBot.panelItemCaps;
++    const items = [];
++    for (const command of commands) {
++      if (command.name.length > caps.name) {
++        this.logger.warn(`command ${command.name} is too long for a panel item (max ${caps.name} chars), skipped`);
++        continue;
++      }
++      const desc = command.description[""] || command.description.en || Object.values(command.description)[0] || "";
++      items.push({
++        name: command.name,
++        desc: desc.length > caps.desc ? desc.slice(0, caps.desc) : desc,
++        type: "command"
++      });
++    }
++    const capacity = caps.panels * caps.items;
++    if (items.length > capacity) {
++      this.logger.warn(`${items.length} commands exceed the panel capacity of ${capacity}, the rest are not synced`);
++      items.length = capacity;
++    }
++    for (const scope of ["group", "c2c"]) {
++      try {
++        await this.syncCommandPanels(scope, items);
++      } catch (error) {
++        if (this.http.isError(error) && error.response) {
++          this.logger.warn(`failed to sync ${scope} command panels: %o, trace id: %s`, error.response.data, error.response.headers.get("x-tps-trace-id"));
++        } else {
++          this.logger.warn("failed to sync %s command panels: %s", scope, error);
++        }
++      }
++    }
++  }
++  async syncCommandPanels(scope, items) {
++    const managed = [];
++    let cursor = "";
++    do {
++      const page = await this.internal.getPanels({ scope, cursor, limit: 50 });
++      managed.push(...page.records.filter((record) => record.panel.remark === QQBot.panelRemark));
++      cursor = page.next_cursor;
++    } while (cursor);
++    const caps = QQBot.panelItemCaps;
++    const desired = [];
++    for (let i = 0; i < items.length; i += caps.items) {
++      desired.push(items.slice(i, i + caps.items));
++    }
++    for (const [index, record] of managed.entries()) {
++      const panelItems = desired[index];
++      if (!panelItems) {
++        await this.internal.deletePanel(record.panel_id);
++        continue;
++      }
++      if (JSON.stringify(record.panel.items ?? []) === JSON.stringify(panelItems)) continue;
++      await this.internal.updatePanel(record.panel_id, {
++        panel: { items: panelItems, remark: QQBot.panelRemark }
++      });
++    }
++    for (const panelItems of desired.slice(managed.length)) {
++      await this.internal.createPanel({
++        scope,
++        target_type: "all",
++        panel: { items: panelItems, remark: QQBot.panelRemark }
++      });
++    }
++  }
+ };
+ ((QQBot2) => {
+   QQBot2.Config = import_core7.Schema.intersect([
+diff --git a/lib/internal/group.d.ts b/lib/internal/group.d.ts
+index 11a0051..89ba052 100644
+--- a/lib/internal/group.d.ts
++++ b/lib/internal/group.d.ts
+@@ -4,6 +4,17 @@ declare module './internal' {
+         getGuildInfo(group_openid: string): Promise<QQ.GroupInfo>;
+         getGuildBotState(group_openid: string): Promise<QQ.GroupBotState>;
+         getGuildMember(group_openid: string, user_openid: string): Promise<QQ.GroupMember>;
++        getGuildMembers(group_openid: string, params?: {
++            cursor?: string;
++            limit?: number;
++        }): Promise<QQ.GroupMemberList>;
++        removeGuildMembers(group_openid: string, data: QQ.RemoveGuildMembersRequest): Promise<QQ.RemoveGuildMembersResponse>;
++        getGuildMemberBlacklist(group_openid: string, params?: {
++            cursor?: string;
++            limit?: number;
++        }): Promise<QQ.GroupMemberBlacklist>;
++        updateGuildMemberBlacklist(group_openid: string, data: QQ.UpdateMemberBlacklistRequest): Promise<QQ.UpdateMemberBlacklistResponse>;
++        getUserInfo(user_openid: string): Promise<QQ.UserInfo>;
+         getGuildJoinRequestList(group_openid: string): Promise<{
+             list: QQ.GroupJoinRequest[];
+             next_cursor: string;
+@@ -40,5 +51,57 @@ declare module './internal' {
+         getGatewayBot(): Promise<QQ.GetGatewayBotResponse>;
+         deleteMessage(openid: string, message_id: string): Promise<any>;
+         deletePrivateMessage(userid: string, message_id: string): Promise<any>;
++        getPanels(params: {
++            scope: QQ.PanelScope;
++            cursor?: string;
++            limit?: number;
++        }): Promise<QQ.PanelList>;
++        createPanel(data: QQ.CreatePanelRequest): Promise<{
++            panel_id: string;
++        }>;
++        getPanel(panel_id: string): Promise<QQ.PanelRecord>;
++        updatePanel(panel_id: string, data: {
++            panel: QQ.Panel;
++        }): Promise<{
++            version: number;
++        }>;
++        deletePanel(panel_id: string): Promise<void>;
++        updatePanelTarget(panel_id: string, data: QQ.UpdatePanelTargetRequest): Promise<void>;
++        getMenu(): Promise<{
++            menu: QQ.Menu;
++            version: number;
++        }>;
++        updateMenu(data: {
++            menu: QQ.Menu;
++        }): Promise<{
++            version: number;
++        }>;
++        getJoinApprovalStrategies(params?: {
++            cursor?: string;
++            limit?: number;
++        }): Promise<QQ.JoinApprovalStrategyList>;
++        createJoinApprovalStrategy(data: QQ.CreateJoinApprovalStrategyRequest): Promise<{
++            strategy_id: string;
++            is_enable: string;
++            expire_at: string;
++        }>;
++        updateJoinApprovalStrategy(strategy_id: string, data: QQ.UpdateJoinApprovalStrategyRequest): Promise<{
++            is_enable: string;
++            expire_at: string;
++        }>;
++        deleteJoinApprovalStrategy(strategy_id: string): Promise<void>;
++        executeJoinApprovalStrategy(strategy_id: string): Promise<void>;
++        updateJoinApprovalWhitelist(strategy_id: string, data: QQ.UpdateJoinApprovalWhitelistRequest): Promise<{
++            strategy_id: string;
++            whitelist_user_count: number;
++            updated_at: string;
++        }>;
++        generateUrlLink(data?: {
++            callback_data?: string;
++        }): Promise<{
++            data: {
++                url: string;
++            };
++        }>;
+     }
+ }
+diff --git a/lib/types.d.ts b/lib/types.d.ts
+index 6663413..9cdf698 100644
+--- a/lib/types.d.ts
++++ b/lib/types.d.ts
+@@ -1264,8 +1264,8 @@ export declare enum ChatType {
+ export interface Interaction {
+     /** 平台方事件 ID，可以用于被动消息发送 */
+     id: string;
+-    /** 按钮事件固定是 11 */
+-    type: 11;
++    /** 互动事件类型，11 按钮，12 快捷菜单，其余见平台文档 */
++    type: number;
+     /** 消息生产时间 */
+     timestamp: string;
+     /** 频道的 openid */
+@@ -1279,7 +1279,7 @@ export interface Interaction {
+     /** 目前只有群和单聊有该字段，1 群聊，2 单聊，后续加入 3 频道 */
+     chat_type: ChatType;
+     data: {
+-        resolved: {
++        resolved?: {
+             /** 操作按钮的data字段值 */
+             button_data: string;
+             /** 操作按钮的id字段值 */
+@@ -1314,6 +1314,42 @@ export interface GroupMember {
+     joined_at: string;
+     union_openid: string;
+ }
++export interface GroupMemberList {
++    members: GroupMember[];
++    /** 空串表示已到末页 */
++    next_cursor: string;
++}
++export interface RemoveGuildMembersRequest {
++    member_openids: string[];
++}
++export interface RemoveGuildMembersResponse {
++    remove_members_result: string;
++}
++export interface GroupBlacklistUser {
++    member_openid: string;
++    union_openid?: string;
++    username: string;
++    banned_at: string;
++    bot: boolean;
++}
++export interface GroupMemberBlacklist {
++    users: GroupBlacklistUser[];
++    next_cursor: string;
++}
++export interface UpdateMemberBlacklistRequest {
++    op: 'add' | 'del';
++    member_openids: string[];
++}
++export interface UpdateMemberBlacklistResponse {
++    fail_openids: string[];
++}
++export interface UserInfo {
++    /** 跨应用关联用户openid，当绑定了3方应用时有效 */
++    union_openid?: string;
++    username: string;
++    avatar: string;
++    allow_proactive_msg: boolean;
++}
+ export interface GroupEvent {
+     timestamp: number;
+     group_openid: string;
+@@ -1389,6 +1425,137 @@ export interface UserEvent {
+     timestamp: number;
+     openid: string;
+ }
++export type PanelScope = 'c2c' | 'group' | 'channel' | 'dm';
++export interface PanelItem {
++    /** type=command 时点击后填入聊天输入框；最多 14 个字符，约 7 个中文汉字 */
++    name?: string;
++    /** 最多 30 个字符，约 15 个中文汉字 */
++    desc?: string;
++    type?: 'command' | 'link';
++    only_admin?: boolean;
++    /** 仅 type=link 时有效 */
++    link?: string;
++}
++export interface Panel {
++    /** 一个面板最多 20 个元素 */
++    items?: PanelItem[];
++    /** 开发者备注，最多 255 个字符，不对用户展示 */
++    remark?: string;
++    version?: number;
++}
++export interface PanelRecord {
++    panel_id: string;
++    scope: PanelScope;
++    /** all 全局配置, specific 指定用户/群生效（仅 c2c/group） */
++    target_type: 'all' | 'specific';
++    panel: Panel;
++    created_at?: string;
++    updated_at?: string;
++    version?: number;
++    /** 仅详情接口返回，仅 c2c 且 specific 时 */
++    user_openids?: string[];
++    /** 仅详情接口返回，仅 group 且 specific 时 */
++    group_openids?: string[];
++}
++export interface PanelList {
++    records: PanelRecord[];
++    /** 空串表示已到末页 */
++    next_cursor: string;
++    is_end: boolean;
++}
++export interface CreatePanelRequest {
++    scope: PanelScope;
++    /** 仅 c2c/group 支持 specific，channel/dm 只能为 all，默认 all */
++    target_type?: 'all' | 'specific';
++    /** 仅 c2c 且 specific 时有效，一次最多 20 个 */
++    user_openids?: string[];
++    /** 仅 group 且 specific 时有效，一次最多 20 个 */
++    group_openids?: string[];
++    panel: Panel;
++}
++export interface UpdatePanelTargetRequest {
++    op: 'add' | 'del';
++    /** 仅 c2c 场景有效，一次最多 20 个 */
++    user_openids?: string[];
++    /** 仅 group 场景有效，一次最多 20 个 */
++    group_openids?: string[];
++}
++export interface MenuSwitch {
++    switch_id?: string;
++    /** 开关初始状态 */
++    default?: boolean;
++}
++export interface SubMenuItem {
++    /** 最多 14 个字符，约 7 个中文汉字 */
++    name?: string;
++    type?: 'send_message' | 'link';
++    send_message?: string;
++    link?: string;
++}
++export interface MenuItem {
++    /** 最多 10 个字符，一个中文汉字算 2 个字符 */
++    name?: string;
++    type?: 'switch' | 'send_message' | 'link' | 'menu';
++    /** 仅 type=menu 时有效，最多 5 个，不支持再嵌套 */
++    sub_menu_items?: SubMenuItem[];
++    /** 仅 type=send_message 时有效，点击后填入聊天输入框 */
++    send_message?: string;
++    /** 仅 type=link 时有效，必须以 https:// 开头 */
++    link?: string;
++    /** 仅 type=switch 时有效 */
++    switch?: MenuSwitch;
++}
++export interface Menu {
++    /** 最多 10 个，按列表顺序从左到右展示 */
++    items?: MenuItem[];
++}
++export interface JoinApprovalStrategy {
++    strategy_id: string;
++    /** 创建时使用 group_openids 时返回 */
++    group_openids?: string[];
++    /** QQ 群号列表，创建时使用 group_ids 时返回；字符串避免 JS 精度问题 */
++    group_ids?: string[];
++    /** 白名单号码数量（估算，可能存在少量误差） */
++    whitelist_user_count?: number;
++    is_enable: 'on' | 'off';
++    expire_at?: string;
++    created_at?: string;
++    updated_at?: string;
++    remark?: string;
++}
++export interface JoinApprovalStrategyList {
++    strategies: JoinApprovalStrategy[];
++    /** 空串表示已到末页 */
++    next_cursor: string;
++}
++export interface CreateJoinApprovalStrategyRequest {
++    /** 与 group_ids 二选一必填，最多 100 个 */
++    group_openids?: string[];
++    /** QQ 群号列表，最多 100 个，与 group_openids 互斥 */
++    group_ids?: string[];
++    /** 默认 on */
++    is_enable?: 'on' | 'off';
++    /** RFC3339 格式，不传默认一年过期 */
++    expire_at?: string;
++    /** 最多 255 个汉字 */
++    remark?: string;
++}
++export interface UpdateJoinApprovalStrategyRequest {
++    is_enable?: 'on' | 'off';
++    expire_at?: string;
++    /** 关联群增删操作；群标识形式须与创建时一致 */
++    group_action?: {
++        op: 'add' | 'del';
++        group_openids?: string[];
++        group_ids?: string[];
++    };
++    remark?: string;
++}
++export interface UpdateJoinApprovalWhitelistRequest {
++    op: 'add' | 'del';
++    /** QQ 号码列表，单次最多 10000 个；字符串避免 JS 精度问题 */
++    whitelist_users: string[];
++}
+ export interface MessageKeyboard {
+     id: string;
+     content: InlineKeyboard;
 diff --git a/src/bot/index.ts b/src/bot/index.ts
-index 325a306..6031289 100644
+index 325a306..e8f51cb 100644
 --- a/src/bot/index.ts
 +++ b/src/bot/index.ts
-@@ -26,6 +26,7 @@ export class QQBot<C extends Context = Context, T extends QQBot.Config = QQBot.C
+@@ -12,6 +12,15 @@ interface GetAppAccessTokenResult {
+   expires_in: number
+ }
+ 
++function decodeGroupMember(appId: string, data: QQ.GroupMember): Universal.GuildMember {
++  return {
++    user: { id: data.member_openid, name: data.username, avatar: `https://q.qlogo.cn/qqapp/${appId}/${data.member_openid}/640` },
++    name: data.username,
++    roles: [{ id: data.member_role }],
++    joinedAt: new Date(data.joined_at).getTime(),
++  }
++}
++
+ export class QQBot<C extends Context = Context, T extends QQBot.Config = QQBot.Config> extends Bot<C, T> {
+   static MessageEncoder = QQMessageEncoder
+   static inject = {
+@@ -26,6 +35,7 @@ export class QQBot<C extends Context = Context, T extends QQBot.Config = QQBot.C
  
    private _token: string
    private _timer: NodeJS.Timeout
@@ -266,7 +869,7 @@ index 325a306..6031289 100644
  
    constructor(ctx: C, config: T) {
      super(ctx, config, 'qq')
-@@ -86,7 +87,7 @@ export class QQBot<C extends Context = Context, T extends QQBot.Config = QQBot.C
+@@ -86,7 +96,7 @@ export class QQBot<C extends Context = Context, T extends QQBot.Config = QQBot.C
        // 在上一个 access_token 接近过期的 60 秒内
        // 重新请求可以获取到一个新的 access_token
        this._timer = setTimeout(() => {
@@ -275,7 +878,7 @@ index 325a306..6031289 100644
        }, (result.data.expires_in - 40) * 1000)
      } catch (e) {
        if (!this.ctx.http.isError(e) || !e.response) throw e
-@@ -95,13 +96,26 @@ export class QQBot<C extends Context = Context, T extends QQBot.Config = QQBot.C
+@@ -95,13 +105,26 @@ export class QQBot<C extends Context = Context, T extends QQBot.Config = QQBot.C
      }
    }
  
@@ -305,11 +908,336 @@ index 325a306..6031289 100644
    async getLogin() {
      return this.toJSON()
    }
+@@ -111,10 +134,14 @@ export class QQBot<C extends Context = Context, T extends QQBot.Config = QQBot.C
+   }
+ 
+   async deleteMessage(channelId: string, messageId: string): Promise<void> {
+-    // @TODO: need `private:`
++    // group and C2C openids share one format, so the route cannot be told from
++    // the id; fall back to the C2C route only when the group route rejects the
++    // target itself, and rethrow permission/timeout/auditing errors
+     try {
+       await this.internal.deleteMessage(channelId, messageId)
+     } catch (e) {
++      if (!this.http.isError(e) || !e.response) throw e
++      if (e.response.status !== 404 && e.response.data?.code !== 40061001) throw e
+       await this.internal.deletePrivateMessage(channelId, messageId)
+     }
+   }
+@@ -124,16 +151,39 @@ export class QQBot<C extends Context = Context, T extends QQBot.Config = QQBot.C
+     return { id: data.group_openid, name: data.group_name }
+   }
+ 
++  // the user info route requires an existing friend/chat relationship, so
++  // fall back to the derived avatar when it rejects the openid
++  async getUser(userId: string): Promise<Universal.User> {
++    const fallback = { id: userId, avatar: `https://q.qlogo.cn/qqapp/${this.config.id}/${userId}/640` }
++    try {
++      const data = await this.internal.getUserInfo(userId)
++      return {
++        id: userId,
++        name: data.username,
++        avatar: data.avatar || fallback.avatar,
++      }
++    } catch {
++      return fallback
++    }
++  }
++
+   async getGuildMember(guildId: string, userId: string): Promise<Universal.GuildMember> {
+     const data = await this.internal.getGuildMember(guildId, userId)
++    return decodeGroupMember(this.config.id, data)
++  }
++
++  async getGuildMemberList(guildId: string, next?: string): Promise<Universal.List<Universal.GuildMember>> {
++    const data = await this.internal.getGuildMembers(guildId, { cursor: next })
+     return {
+-      user: { id: data.member_openid, name: data.username, avatar: `https://q.qlogo.cn/qqapp/${this.config.id}/${data.member_openid}/640` },
+-      name: data.username,
+-      roles: [{ id: data.member_role }],
+-      joinedAt: new Date(data.joined_at).getTime(),
++      data: data.members.map((member) => decodeGroupMember(this.config.id, member)),
++      next: data.next_cursor || undefined,
+     }
+   }
+ 
++  async kickGuildMember(guildId: string, userId: string): Promise<void> {
++    await this.internal.removeGuildMembers(guildId, { member_openids: [userId] })
++  }
++
+   async muteGuildMember(guildId: string, userId: string, duration: number): Promise<void> {
+     await this.internal.updateRestrictChatSetting(guildId, {
+       members: [{
+@@ -155,6 +205,80 @@ export class QQBot<C extends Context = Context, T extends QQBot.Config = QQBot.C
+     })
+     this.guildMemberRequestMap.delete(messageId)
+   }
++
++  // managed panels are owned statelessly: the remark sentinel is the only
++  // ownership marker, so panels created by hand or other tools are never
++  // touched, and ownership survives restarts without local persistence
++  static panelRemark = 'chatluna-managed'
++  static panelItemCaps = { panels: 20, items: 20, name: 14, desc: 30 }
++
++  async updateCommands(commands: Universal.Command[]): Promise<void> {
++    const caps = QQBot.panelItemCaps
++    const items: QQ.PanelItem[] = []
++    for (const command of commands) {
++      if (command.name.length > caps.name) {
++        this.logger.warn(`command ${command.name} is too long for a panel item (max ${caps.name} chars), skipped`)
++        continue
++      }
++      const desc = command.description[''] || command.description.en || Object.values(command.description)[0] || ''
++      items.push({
++        name: command.name,
++        desc: desc.length > caps.desc ? desc.slice(0, caps.desc) : desc,
++        type: 'command',
++      })
++    }
++    const capacity = caps.panels * caps.items
++    if (items.length > capacity) {
++      this.logger.warn(`${items.length} commands exceed the panel capacity of ${capacity}, the rest are not synced`)
++      items.length = capacity
++    }
++    for (const scope of ['group', 'c2c'] as const) {
++      try {
++        await this.syncCommandPanels(scope, items)
++      } catch (error) {
++        if (this.http.isError(error) && error.response) {
++          this.logger.warn(`failed to sync ${scope} command panels: %o, trace id: %s`, error.response.data, error.response.headers.get('x-tps-trace-id'))
++        } else {
++          this.logger.warn('failed to sync %s command panels: %s', scope, error)
++        }
++      }
++    }
++  }
++
++  private async syncCommandPanels(scope: QQ.PanelScope, items: QQ.PanelItem[]) {
++    const managed: QQ.PanelRecord[] = []
++    let cursor = ''
++    do {
++      const page = await this.internal.getPanels({ scope, cursor, limit: 50 })
++      managed.push(...page.records.filter((record) => record.panel.remark === QQBot.panelRemark))
++      cursor = page.next_cursor
++    } while (cursor)
++    const caps = QQBot.panelItemCaps
++    const desired: QQ.PanelItem[][] = []
++    for (let i = 0; i < items.length; i += caps.items) {
++      desired.push(items.slice(i, i + caps.items))
++    }
++    // update existing managed panels in place, create missing ones, delete surplus;
++    // unchanged panels are skipped so restarts do not exhaust the write rate limit
++    for (const [index, record] of managed.entries()) {
++      const panelItems = desired[index]
++      if (!panelItems) {
++        await this.internal.deletePanel(record.panel_id)
++        continue
++      }
++      if (JSON.stringify(record.panel.items ?? []) === JSON.stringify(panelItems)) continue
++      await this.internal.updatePanel(record.panel_id, {
++        panel: { items: panelItems, remark: QQBot.panelRemark },
++      })
++    }
++    for (const panelItems of desired.slice(managed.length)) {
++      await this.internal.createPanel({
++        scope,
++        target_type: 'all',
++        panel: { items: panelItems, remark: QQBot.panelRemark },
++      })
++    }
++  }
+ }
+ 
+ export namespace QQBot {
+diff --git a/src/http.ts b/src/http.ts
+index 8682e50..311fccb 100644
+--- a/src/http.ts
++++ b/src/http.ts
+@@ -70,11 +70,12 @@ export class HttpServer<C extends Context = Context> extends Adapter<C, QQBot<C>
+ 
+   private getPrivateKey(secret: string) {
+     const seedSize = 32
+-    let seed = secret
+-    if (seed.length < seedSize) {
+-      seed = seed + seed.slice(0, seedSize - seed.length)
++    const bytes = new TextEncoder().encode(secret)
++    const seed = new Uint8Array(seedSize)
++    for (let i = 0; i < seedSize; i++) {
++      seed[i] = bytes[i % bytes.length]
+     }
+-    return new TextEncoder().encode(seed)
++    return seed
+   }
+ 
+   private async verify(privateKey: Uint8Array, header: IncomingHttpHeaders, body: string) {
+diff --git a/src/internal/group.ts b/src/internal/group.ts
+index 61d85de..8540fb7 100644
+--- a/src/internal/group.ts
++++ b/src/internal/group.ts
+@@ -6,6 +6,17 @@ declare module './internal' {
+     getGuildInfo(group_openid: string): Promise<QQ.GroupInfo>
+     getGuildBotState(group_openid: string): Promise<QQ.GroupBotState>
+     getGuildMember(group_openid: string, user_openid: string): Promise<QQ.GroupMember>
++    getGuildMembers(group_openid: string, params?: {
++      cursor?: string
++      limit?: number
++    }): Promise<QQ.GroupMemberList>
++    removeGuildMembers(group_openid: string, data: QQ.RemoveGuildMembersRequest): Promise<QQ.RemoveGuildMembersResponse>
++    getGuildMemberBlacklist(group_openid: string, params?: {
++      cursor?: string
++      limit?: number
++    }): Promise<QQ.GroupMemberBlacklist>
++    updateGuildMemberBlacklist(group_openid: string, data: QQ.UpdateMemberBlacklistRequest): Promise<QQ.UpdateMemberBlacklistResponse>
++    getUserInfo(user_openid: string): Promise<QQ.UserInfo>
+     getGuildJoinRequestList(group_openid: string): Promise<{
+       list: QQ.GroupJoinRequest[]
+       next_cursor: string
+@@ -42,6 +53,58 @@ declare module './internal' {
+     getGatewayBot(): Promise<QQ.GetGatewayBotResponse>
+     deleteMessage(openid: string, message_id: string): Promise<any>
+     deletePrivateMessage(userid: string, message_id: string): Promise<any>
++    getPanels(params: {
++      scope: QQ.PanelScope
++      cursor?: string
++      limit?: number
++    }): Promise<QQ.PanelList>
++    createPanel(data: QQ.CreatePanelRequest): Promise<{
++      panel_id: string
++    }>
++    getPanel(panel_id: string): Promise<QQ.PanelRecord>
++    updatePanel(panel_id: string, data: {
++      panel: QQ.Panel
++    }): Promise<{
++      version: number
++    }>
++    deletePanel(panel_id: string): Promise<void>
++    updatePanelTarget(panel_id: string, data: QQ.UpdatePanelTargetRequest): Promise<void>
++    getMenu(): Promise<{
++      menu: QQ.Menu
++      version: number
++    }>
++    updateMenu(data: {
++      menu: QQ.Menu
++    }): Promise<{
++      version: number
++    }>
++    getJoinApprovalStrategies(params?: {
++      cursor?: string
++      limit?: number
++    }): Promise<QQ.JoinApprovalStrategyList>
++    createJoinApprovalStrategy(data: QQ.CreateJoinApprovalStrategyRequest): Promise<{
++      strategy_id: string
++      is_enable: string
++      expire_at: string
++    }>
++    updateJoinApprovalStrategy(strategy_id: string, data: QQ.UpdateJoinApprovalStrategyRequest): Promise<{
++      is_enable: string
++      expire_at: string
++    }>
++    deleteJoinApprovalStrategy(strategy_id: string): Promise<void>
++    executeJoinApprovalStrategy(strategy_id: string): Promise<void>
++    updateJoinApprovalWhitelist(strategy_id: string, data: QQ.UpdateJoinApprovalWhitelistRequest): Promise<{
++      strategy_id: string
++      whitelist_user_count: number
++      updated_at: string
++    }>
++    generateUrlLink(data?: {
++      callback_data?: string
++    }): Promise<{
++      data: {
++        url: string
++      }
++    }>
+   }
+ }
+ 
+@@ -55,6 +118,19 @@ GroupInternal.define(false, {
+   '/v2/groups/{channel.id}/members/{user.id}': {
+     GET: 'getGuildMember',
+   },
++  '/v2/groups/{channel.id}/members': {
++    GET: 'getGuildMembers',
++  },
++  '/v2/groups/{channel.id}/batch_remove_members': {
++    POST: 'removeGuildMembers',
++  },
++  '/v2/groups/{channel.id}/member_blacklist': {
++    GET: 'getGuildMemberBlacklist',
++    POST: 'updateGuildMemberBlacklist',
++  },
++  '/v2/users/{user.id}/info': {
++    GET: 'getUserInfo',
++  },
+   '/v2/groups/{channel.id}/join_request_list': {
+     GET: 'getGuildJoinRequestList',
+   },
+@@ -104,6 +180,39 @@ GroupInternal.define(false, {
+   '/gateway/bot': {
+     GET: 'getGatewayBot',
+   },
++  '/v2/panels': {
++    GET: 'getPanels',
++    POST: 'createPanel',
++  },
++  '/v2/panels/{panel.id}': {
++    GET: 'getPanel',
++    PUT: 'updatePanel',
++    DELETE: 'deletePanel',
++  },
++  '/v2/panels/{panel.id}/target': {
++    PUT: 'updatePanelTarget',
++  },
++  '/v2/menu': {
++    GET: 'getMenu',
++    PUT: 'updateMenu',
++  },
++  '/v2/groups/join_approval_strategy': {
++    GET: 'getJoinApprovalStrategies',
++    POST: 'createJoinApprovalStrategy',
++  },
++  '/v2/groups/join_approval_strategy/{strategy.id}': {
++    PATCH: 'updateJoinApprovalStrategy',
++    DELETE: 'deleteJoinApprovalStrategy',
++  },
++  '/v2/groups/join_approval_strategy/{strategy.id}/execute': {
++    POST: 'executeJoinApprovalStrategy',
++  },
++  '/v2/groups/join_approval_strategy/{strategy.id}/whitelist_users': {
++    POST: 'updateJoinApprovalWhitelist',
++  },
++  '/v2/generate_url_link': {
++    POST: 'generateUrlLink',
++  },
+ })
+ 
+ // fxxk tencent
 diff --git a/src/message.ts b/src/message.ts
-index 68e3885..72376c8 100644
+index 68e3885..ef52a01 100644
 --- a/src/message.ts
 +++ b/src/message.ts
-@@ -357,7 +357,7 @@ export class QQMessageEncoder<C extends Context = Context> extends MessageEncode
+@@ -189,6 +189,7 @@ export class QQGuildMessageEncoder<C extends Context = Context> extends MessageE
+ }
+ 
+ const MSG_TIMEOUT = 5 * 60 * 1000 - 2000 // 5 mins
++const GROUP_MSG_TIMEOUT = 60 * 60 * 1000 - 2000 // 60 mins
+ 
+ export class QQMessageEncoder<C extends Context = Context> extends MessageEncoder<C, QQBot<C>> {
+   private content: string = ''
+@@ -210,11 +211,11 @@ export class QQMessageEncoder<C extends Context = Context> extends MessageEncode
+     }
+     this.trimButtons()
+     let msg_id: string, msg_seq: number, event_id: string
+-    if (this.options?.session?.messageId && Date.now() - this.options.session.timestamp < MSG_TIMEOUT) {
++    if (this.options?.session?.messageId && Date.now() - this.options.session.timestamp < GROUP_MSG_TIMEOUT) {
+       this.options.session['seq'] ||= 0
+       msg_id = this.options.session.messageId
+       msg_seq = ++this.options.session['seq']
+-    } else if (this.options?.session?.qq?.['id'] && Date.now() - this.options.session.timestamp < MSG_TIMEOUT) {
++    } else if (this.options?.session?.qq?.['id'] && Date.now() - this.options.session.timestamp < GROUP_MSG_TIMEOUT) {
+       event_id = this.options.session.qq['id']
+     }
+     if (this.passiveId) msg_id = this.passiveId
+@@ -357,7 +358,7 @@ export class QQMessageEncoder<C extends Context = Context> extends MessageEncode
            data.file_data = fileDataBase64 ?? fileData.toString('base64')
          }
          if (this.session.isDirect) {
@@ -318,7 +1246,7 @@ index 68e3885..72376c8 100644
          } else {
            res = await this.bot.internal.sendFileGuild(this.session.channelId, data)
          }
-@@ -385,7 +385,7 @@ export class QQMessageEncoder<C extends Context = Context> extends MessageEncode
+@@ -385,7 +386,7 @@ export class QQMessageEncoder<C extends Context = Context> extends MessageEncode
      const sha1 = crypto.createHash('sha1').update(fileData).digest('hex')
      let uploadInfo: QQ.Message.File.UploadPrepareResponse
      if (this.session.isDirect) {
@@ -327,7 +1255,7 @@ index 68e3885..72376c8 100644
          file_type: fileType, file_size: fileData.length, file_name: fileName, md5, sha1,
        })
      } else {
-@@ -404,13 +404,13 @@ export class QQMessageEncoder<C extends Context = Context> extends MessageEncode
+@@ -404,13 +405,13 @@ export class QQMessageEncoder<C extends Context = Context> extends MessageEncode
          md5: crypto.createHash('md5').update(buffer).digest('hex'),
        }
        if (this.session.isDirect) {
@@ -343,6 +1271,282 @@ index 68e3885..72376c8 100644
          upload_id: uploadInfo.upload_id,
          srv_send_msg: !!send,
        })
+diff --git a/src/types.ts b/src/types.ts
+index 47feeca..58af66b 100644
+--- a/src/types.ts
++++ b/src/types.ts
+@@ -1368,8 +1368,8 @@ export enum ChatType {
+ export interface Interaction {
+   /** 平台方事件 ID，可以用于被动消息发送 */
+   id: string
+-  /** 按钮事件固定是 11 */
+-  type: 11
++  /** 互动事件类型，11 按钮，12 快捷菜单，其余见平台文档 */
++  type: number
+   // chat_type: number
+   /** 消息生产时间 */
+   timestamp: string
+@@ -1384,7 +1384,7 @@ export interface Interaction {
+   /** 目前只有群和单聊有该字段，1 群聊，2 单聊，后续加入 3 频道 */
+   chat_type: ChatType
+   data: {
+-    resolved: {
++    resolved?: {
+       /** 操作按钮的data字段值 */
+       button_data: string
+       /** 操作按钮的id字段值 */
+@@ -1423,6 +1423,50 @@ export interface GroupMember {
+   union_openid: string
+ }
+ 
++export interface GroupMemberList {
++  members: GroupMember[]
++  /** 空串表示已到末页 */
++  next_cursor: string
++}
++
++export interface RemoveGuildMembersRequest {
++  member_openids: string[]
++}
++
++export interface RemoveGuildMembersResponse {
++  remove_members_result: string
++}
++
++export interface GroupBlacklistUser {
++  member_openid: string
++  union_openid?: string
++  username: string
++  banned_at: string
++  bot: boolean
++}
++
++export interface GroupMemberBlacklist {
++  users: GroupBlacklistUser[]
++  next_cursor: string
++}
++
++export interface UpdateMemberBlacklistRequest {
++  op: 'add' | 'del'
++  member_openids: string[]
++}
++
++export interface UpdateMemberBlacklistResponse {
++  fail_openids: string[]
++}
++
++export interface UserInfo {
++  /** 跨应用关联用户openid，当绑定了3方应用时有效 */
++  union_openid?: string
++  username: string
++  avatar: string
++  allow_proactive_msg: boolean
++}
++
+ export interface GroupEvent {
+   timestamp: number
+   group_openid: string
+@@ -1508,6 +1552,153 @@ export interface UserEvent {
+   openid: string
+ }
+ 
++export type PanelScope = 'c2c' | 'group' | 'channel' | 'dm'
++
++export interface PanelItem {
++  /** type=command 时点击后填入聊天输入框；最多 14 个字符，约 7 个中文汉字 */
++  name?: string
++  /** 最多 30 个字符，约 15 个中文汉字 */
++  desc?: string
++  type?: 'command' | 'link'
++  only_admin?: boolean
++  /** 仅 type=link 时有效 */
++  link?: string
++}
++
++export interface Panel {
++  /** 一个面板最多 20 个元素 */
++  items?: PanelItem[]
++  /** 开发者备注，最多 255 个字符，不对用户展示 */
++  remark?: string
++  version?: number
++}
++
++export interface PanelRecord {
++  panel_id: string
++  scope: PanelScope
++  /** all 全局配置, specific 指定用户/群生效（仅 c2c/group） */
++  target_type: 'all' | 'specific'
++  panel: Panel
++  created_at?: string
++  updated_at?: string
++  version?: number
++  /** 仅详情接口返回，仅 c2c 且 specific 时 */
++  user_openids?: string[]
++  /** 仅详情接口返回，仅 group 且 specific 时 */
++  group_openids?: string[]
++}
++
++export interface PanelList {
++  records: PanelRecord[]
++  /** 空串表示已到末页 */
++  next_cursor: string
++  is_end: boolean
++}
++
++export interface CreatePanelRequest {
++  scope: PanelScope
++  /** 仅 c2c/group 支持 specific，channel/dm 只能为 all，默认 all */
++  target_type?: 'all' | 'specific'
++  /** 仅 c2c 且 specific 时有效，一次最多 20 个 */
++  user_openids?: string[]
++  /** 仅 group 且 specific 时有效，一次最多 20 个 */
++  group_openids?: string[]
++  panel: Panel
++}
++
++export interface UpdatePanelTargetRequest {
++  op: 'add' | 'del'
++  /** 仅 c2c 场景有效，一次最多 20 个 */
++  user_openids?: string[]
++  /** 仅 group 场景有效，一次最多 20 个 */
++  group_openids?: string[]
++}
++
++export interface MenuSwitch {
++  switch_id?: string
++  /** 开关初始状态 */
++  default?: boolean
++}
++
++export interface SubMenuItem {
++  /** 最多 14 个字符，约 7 个中文汉字 */
++  name?: string
++  type?: 'send_message' | 'link'
++  send_message?: string
++  link?: string
++}
++
++export interface MenuItem {
++  /** 最多 10 个字符，一个中文汉字算 2 个字符 */
++  name?: string
++  type?: 'switch' | 'send_message' | 'link' | 'menu'
++  /** 仅 type=menu 时有效，最多 5 个，不支持再嵌套 */
++  sub_menu_items?: SubMenuItem[]
++  /** 仅 type=send_message 时有效，点击后填入聊天输入框 */
++  send_message?: string
++  /** 仅 type=link 时有效，必须以 https:// 开头 */
++  link?: string
++  /** 仅 type=switch 时有效 */
++  switch?: MenuSwitch
++}
++
++export interface Menu {
++  /** 最多 10 个，按列表顺序从左到右展示 */
++  items?: MenuItem[]
++}
++
++export interface JoinApprovalStrategy {
++  strategy_id: string
++  /** 创建时使用 group_openids 时返回 */
++  group_openids?: string[]
++  /** QQ 群号列表，创建时使用 group_ids 时返回；字符串避免 JS 精度问题 */
++  group_ids?: string[]
++  /** 白名单号码数量（估算，可能存在少量误差） */
++  whitelist_user_count?: number
++  is_enable: 'on' | 'off'
++  expire_at?: string
++  created_at?: string
++  updated_at?: string
++  remark?: string
++}
++
++export interface JoinApprovalStrategyList {
++  strategies: JoinApprovalStrategy[]
++  /** 空串表示已到末页 */
++  next_cursor: string
++}
++
++export interface CreateJoinApprovalStrategyRequest {
++  /** 与 group_ids 二选一必填，最多 100 个 */
++  group_openids?: string[]
++  /** QQ 群号列表，最多 100 个，与 group_openids 互斥 */
++  group_ids?: string[]
++  /** 默认 on */
++  is_enable?: 'on' | 'off'
++  /** RFC3339 格式，不传默认一年过期 */
++  expire_at?: string
++  /** 最多 255 个汉字 */
++  remark?: string
++}
++
++export interface UpdateJoinApprovalStrategyRequest {
++  is_enable?: 'on' | 'off'
++  expire_at?: string
++  /** 关联群增删操作；群标识形式须与创建时一致 */
++  group_action?: {
++    op: 'add' | 'del'
++    group_openids?: string[]
++    group_ids?: string[]
++  }
++  remark?: string
++}
++
++export interface UpdateJoinApprovalWhitelistRequest {
++  op: 'add' | 'del'
++  /** QQ 号码列表，单次最多 10000 个；字符串避免 JS 精度问题 */
++  whitelist_users: string[]
++}
++
+ export interface MessageKeyboard {
+   id: string
+   content: InlineKeyboard
+diff --git a/src/utils.ts b/src/utils.ts
+index 46b8978..f828663 100644
+--- a/src/utils.ts
++++ b/src/utils.ts
+@@ -292,8 +292,8 @@ export async function adaptSession<C extends Context = Context>(bot: QQBot<C>, i
+     session.guildId = input.d.group_openid
+     session.operatorId = input.d.op_member_openid
+   } else if (input.t === 'INTERACTION_CREATE') {
+-    session.type = 'interaction/button'
+-    session.userId = input.d.group_member_openid ?? input.d.user_openid ?? input.d.data.resolved.user_id
++    session.type = input.d.type === 11 ? 'interaction/button' : 'interaction'
++    session.userId = input.d.group_member_openid ?? input.d.user_openid ?? input.d.data.resolved?.user_id
+     if (input.d.chat_type === QQ.ChatType.GROUP) {
+       session.guildId = input.d.group_openid
+       session.channelId = input.d.group_openid
+@@ -305,16 +305,26 @@ export async function adaptSession<C extends Context = Context>(bot: QQBot<C>, i
+       session.isDirect = true
+       session.channelId = session.userId
+     }
+-    session.event.button = {
+-      id: input.d.data.resolved.button_id,
+-      // @ts-ignore
+-      data: input.d.data.resolved.button_data,
++    if (input.d.data.resolved) {
++      session.event.button = {
++        id: input.d.data.resolved.button_id,
++        // @ts-ignore
++        data: input.d.data.resolved.button_data,
++      }
+     }
+     // session.messageId = input.d.id // event_id is not supported for sending message
+ 
+     // {message: 'get header appid failed', code: 630006}
+     // {"message":"check app privilege not pass","code":11253
+-    if (!bot.config.manualAcknowledge) bot.internal.acknowledgeInteraction(input.d.id, { code: 0 }).catch(() => { })
++    if (!bot.config.manualAcknowledge) {
++      bot.internal.acknowledgeInteraction(input.d.id, { code: 0 }).catch((e) => {
++        if (bot.http.isError(e) && e.response) {
++          bot.logger.warn(`PUT /interactions/${input.d.id} response: %o, trace id: %s`, e.response.data, e.response.headers.get('x-tps-trace-id'))
++        } else {
++          bot.logger.warn('failed to acknowledge interaction %s: %s', input.d.id, e)
++        }
++      })
++    }
+   } else if (input.t === 'GUILD_MEMBER_ADD' || input.t === 'GUILD_MEMBER_DELETE' || input.t === 'GUILD_MEMBER_UPDATE') {
+     session.type = {
+       GUILD_MEMBER_ADD: 'guild-member-added',
 diff --git a/src/ws.ts b/src/ws.ts
 index eda68b1..545ede7 100644
 --- a/src/ws.ts

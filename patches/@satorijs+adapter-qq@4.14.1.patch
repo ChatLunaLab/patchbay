@@ -42,7 +42,7 @@ index 61837ef..3dd0842 100644
  export declare namespace QQBot {
      interface BaseConfig extends QQ.Options {
 diff --git a/lib/index.cjs b/lib/index.cjs
-index 4e1bd28..4762bc3 100644
+index 4e1bd28..ff125e2 100644
 --- a/lib/index.cjs
 +++ b/lib/index.cjs
 @@ -293,6 +293,7 @@ var decodeGuildMember = /* @__PURE__ */ __name((member) => ({
@@ -364,7 +364,7 @@ index 4e1bd28..4762bc3 100644
    }
    async verify(privateKey, header, body) {
      const sig = import_core6.Binary.fromHex(header["x-signature-ed25519"]);
-@@ -2181,6 +2269,15 @@ var HttpServer = class extends import_core6.Adapter {
+@@ -2181,6 +2269,20 @@ var HttpServer = class extends import_core6.Adapter {
  })(HttpServer || (HttpServer = {}));
  
  // src/bot/index.ts
@@ -377,10 +377,15 @@ index 4e1bd28..4762bc3 100644
 +  };
 +}
 +__name(decodeGroupMember, "decodeGroupMember");
++function samePanelItems(existing, desired) {
++  if (!existing || existing.length !== desired.length) return false;
++  return existing.every((item, index) => item.name === desired[index].name && (item.desc ?? "") === (desired[index].desc ?? "") && item.type === desired[index].type);
++}
++__name(samePanelItems, "samePanelItems");
  var QQBot = class extends import_core7.Bot {
    static {
      __name(this, "QQBot");
-@@ -2195,6 +2292,7 @@ var QQBot = class extends import_core7.Bot {
+@@ -2195,6 +2297,7 @@ var QQBot = class extends import_core7.Bot {
    http;
    _token;
    _timer;
@@ -388,7 +393,7 @@ index 4e1bd28..4762bc3 100644
    constructor(ctx, config) {
      super(ctx, config, "qq");
      let endpoint = config.endpoint;
-@@ -2246,7 +2344,7 @@ var QQBot = class extends import_core7.Bot {
+@@ -2246,7 +2349,7 @@ var QQBot = class extends import_core7.Bot {
        this._token = result.data.access_token;
        this.http.config.headers.Authorization = `QQBot ${this._token}`;
        this._timer = setTimeout(() => {
@@ -397,7 +402,7 @@ index 4e1bd28..4762bc3 100644
        }, (result.data.expires_in - 40) * 1e3);
      } catch (e) {
        if (!this.ctx.http.isError(e) || !e.response) throw e;
-@@ -2254,12 +2352,24 @@ var QQBot = class extends import_core7.Bot {
+@@ -2254,12 +2357,24 @@ var QQBot = class extends import_core7.Bot {
        throw e;
      }
    }
@@ -425,7 +430,7 @@ index 4e1bd28..4762bc3 100644
    async getLogin() {
      return this.toJSON();
    }
-@@ -2267,9 +2377,14 @@ var QQBot = class extends import_core7.Bot {
+@@ -2267,9 +2382,14 @@ var QQBot = class extends import_core7.Bot {
      return { id, type: import_core7.Universal.Channel.Type.DIRECT };
    }
    async deleteMessage(channelId, messageId) {
@@ -440,7 +445,7 @@ index 4e1bd28..4762bc3 100644
        await this.internal.deletePrivateMessage(channelId, messageId);
      }
    }
-@@ -2277,15 +2392,35 @@ var QQBot = class extends import_core7.Bot {
+@@ -2277,15 +2397,35 @@ var QQBot = class extends import_core7.Bot {
      const data = await this.internal.getGuildInfo(guildId);
      return { id: data.group_openid, name: data.group_name };
    }
@@ -470,8 +475,8 @@ index 4e1bd28..4762bc3 100644
 -      name: data.username,
 -      roles: [{ id: data.member_role }],
 -      joinedAt: new Date(data.joined_at).getTime()
-+      data: data.members.map((member) => decodeGroupMember(this.config.id, member)),
-+      next: data.next_cursor || void 0
++      data: (data?.members ?? []).map((member) => decodeGroupMember(this.config.id, member)),
++      next: data?.next_cursor || void 0
      };
    }
 +  async kickGuildMember(guildId, userId) {
@@ -480,7 +485,7 @@ index 4e1bd28..4762bc3 100644
    async muteGuildMember(guildId, userId, duration) {
      await this.internal.updateRestrictChatSetting(guildId, {
        members: [{
-@@ -2306,6 +2441,75 @@ var QQBot = class extends import_core7.Bot {
+@@ -2306,6 +2446,76 @@ var QQBot = class extends import_core7.Bot {
      });
      this.guildMemberRequestMap.delete(messageId);
    }
@@ -524,11 +529,12 @@ index 4e1bd28..4762bc3 100644
 +  async syncCommandPanels(scope, items) {
 +    const managed = [];
 +    let cursor = "";
-+    do {
++    for (; ; ) {
 +      const page = await this.internal.getPanels({ scope, cursor, limit: 50 });
-+      managed.push(...page.records.filter((record) => record.panel.remark === QQBot.panelRemark));
-+      cursor = page.next_cursor;
-+    } while (cursor);
++      managed.push(...(page?.records ?? []).filter((record) => record.panel?.remark === QQBot.panelRemark));
++      cursor = page?.next_cursor || "";
++      if (!cursor || page?.is_end) break;
++    }
 +    const caps = QQBot.panelItemCaps;
 +    const desired = [];
 +    for (let i = 0; i < items.length; i += caps.items) {
@@ -540,7 +546,7 @@ index 4e1bd28..4762bc3 100644
 +        await this.internal.deletePanel(record.panel_id);
 +        continue;
 +      }
-+      if (JSON.stringify(record.panel.items ?? []) === JSON.stringify(panelItems)) continue;
++      if (samePanelItems(record.panel?.items, panelItems)) continue;
 +      await this.internal.updatePanel(record.panel_id, {
 +        panel: { items: panelItems, remark: QQBot.panelRemark }
 +      });
@@ -637,7 +643,7 @@ index 11a0051..89ba052 100644
      }
  }
 diff --git a/lib/types.d.ts b/lib/types.d.ts
-index 6663413..9cdf698 100644
+index 6663413..f708f5b 100644
 --- a/lib/types.d.ts
 +++ b/lib/types.d.ts
 @@ -1264,8 +1264,8 @@ export declare enum ChatType {
@@ -665,9 +671,9 @@ index 6663413..9cdf698 100644
      union_openid: string;
  }
 +export interface GroupMemberList {
-+    members: GroupMember[];
++    members?: GroupMember[];
 +    /** 空串表示已到末页 */
-+    next_cursor: string;
++    next_cursor?: string;
 +}
 +export interface RemoveGuildMembersRequest {
 +    member_openids: string[];
@@ -683,8 +689,8 @@ index 6663413..9cdf698 100644
 +    bot: boolean;
 +}
 +export interface GroupMemberBlacklist {
-+    users: GroupBlacklistUser[];
-+    next_cursor: string;
++    users?: GroupBlacklistUser[];
++    next_cursor?: string;
 +}
 +export interface UpdateMemberBlacklistRequest {
 +    op: 'add' | 'del';
@@ -730,7 +736,7 @@ index 6663413..9cdf698 100644
 +    scope: PanelScope;
 +    /** all 全局配置, specific 指定用户/群生效（仅 c2c/group） */
 +    target_type: 'all' | 'specific';
-+    panel: Panel;
++    panel?: Panel;
 +    created_at?: string;
 +    updated_at?: string;
 +    version?: number;
@@ -740,10 +746,10 @@ index 6663413..9cdf698 100644
 +    group_openids?: string[];
 +}
 +export interface PanelList {
-+    records: PanelRecord[];
++    records?: PanelRecord[];
 +    /** 空串表示已到末页 */
-+    next_cursor: string;
-+    is_end: boolean;
++    next_cursor?: string;
++    is_end?: boolean;
 +}
 +export interface CreatePanelRequest {
 +    scope: PanelScope;
@@ -806,9 +812,9 @@ index 6663413..9cdf698 100644
 +    remark?: string;
 +}
 +export interface JoinApprovalStrategyList {
-+    strategies: JoinApprovalStrategy[];
++    strategies?: JoinApprovalStrategy[];
 +    /** 空串表示已到末页 */
-+    next_cursor: string;
++    next_cursor?: string;
 +}
 +export interface CreateJoinApprovalStrategyRequest {
 +    /** 与 group_ids 二选一必填，最多 100 个 */
@@ -842,10 +848,10 @@ index 6663413..9cdf698 100644
      id: string;
      content: InlineKeyboard;
 diff --git a/src/bot/index.ts b/src/bot/index.ts
-index 325a306..e8f51cb 100644
+index 325a306..25a3489 100644
 --- a/src/bot/index.ts
 +++ b/src/bot/index.ts
-@@ -12,6 +12,15 @@ interface GetAppAccessTokenResult {
+@@ -12,6 +12,24 @@ interface GetAppAccessTokenResult {
    expires_in: number
  }
  
@@ -858,10 +864,19 @@ index 325a306..e8f51cb 100644
 +  }
 +}
 +
++function samePanelItems(existing: QQ.PanelItem[] | undefined, desired: QQ.PanelItem[]): boolean {
++  if (!existing || existing.length !== desired.length) return false
++  return existing.every((item, index) =>
++    item.name === desired[index].name
++    && (item.desc ?? '') === (desired[index].desc ?? '')
++    && item.type === desired[index].type,
++  )
++}
++
  export class QQBot<C extends Context = Context, T extends QQBot.Config = QQBot.Config> extends Bot<C, T> {
    static MessageEncoder = QQMessageEncoder
    static inject = {
-@@ -26,6 +35,7 @@ export class QQBot<C extends Context = Context, T extends QQBot.Config = QQBot.C
+@@ -26,6 +44,7 @@ export class QQBot<C extends Context = Context, T extends QQBot.Config = QQBot.C
  
    private _token: string
    private _timer: NodeJS.Timeout
@@ -869,7 +884,7 @@ index 325a306..e8f51cb 100644
  
    constructor(ctx: C, config: T) {
      super(ctx, config, 'qq')
-@@ -86,7 +96,7 @@ export class QQBot<C extends Context = Context, T extends QQBot.Config = QQBot.C
+@@ -86,7 +105,7 @@ export class QQBot<C extends Context = Context, T extends QQBot.Config = QQBot.C
        // 在上一个 access_token 接近过期的 60 秒内
        // 重新请求可以获取到一个新的 access_token
        this._timer = setTimeout(() => {
@@ -878,7 +893,7 @@ index 325a306..e8f51cb 100644
        }, (result.data.expires_in - 40) * 1000)
      } catch (e) {
        if (!this.ctx.http.isError(e) || !e.response) throw e
-@@ -95,13 +105,26 @@ export class QQBot<C extends Context = Context, T extends QQBot.Config = QQBot.C
+@@ -95,13 +114,26 @@ export class QQBot<C extends Context = Context, T extends QQBot.Config = QQBot.C
      }
    }
  
@@ -908,7 +923,7 @@ index 325a306..e8f51cb 100644
    async getLogin() {
      return this.toJSON()
    }
-@@ -111,10 +134,14 @@ export class QQBot<C extends Context = Context, T extends QQBot.Config = QQBot.C
+@@ -111,10 +143,14 @@ export class QQBot<C extends Context = Context, T extends QQBot.Config = QQBot.C
    }
  
    async deleteMessage(channelId: string, messageId: string): Promise<void> {
@@ -924,7 +939,7 @@ index 325a306..e8f51cb 100644
        await this.internal.deletePrivateMessage(channelId, messageId)
      }
    }
-@@ -124,16 +151,39 @@ export class QQBot<C extends Context = Context, T extends QQBot.Config = QQBot.C
+@@ -124,16 +160,39 @@ export class QQBot<C extends Context = Context, T extends QQBot.Config = QQBot.C
      return { id: data.group_openid, name: data.group_name }
    }
  
@@ -956,8 +971,8 @@ index 325a306..e8f51cb 100644
 -      name: data.username,
 -      roles: [{ id: data.member_role }],
 -      joinedAt: new Date(data.joined_at).getTime(),
-+      data: data.members.map((member) => decodeGroupMember(this.config.id, member)),
-+      next: data.next_cursor || undefined,
++      data: (data?.members ?? []).map((member) => decodeGroupMember(this.config.id, member)),
++      next: data?.next_cursor || undefined,
      }
    }
  
@@ -968,7 +983,7 @@ index 325a306..e8f51cb 100644
    async muteGuildMember(guildId: string, userId: string, duration: number): Promise<void> {
      await this.internal.updateRestrictChatSetting(guildId, {
        members: [{
-@@ -155,6 +205,80 @@ export class QQBot<C extends Context = Context, T extends QQBot.Config = QQBot.C
+@@ -155,6 +214,81 @@ export class QQBot<C extends Context = Context, T extends QQBot.Config = QQBot.C
      })
      this.guildMemberRequestMap.delete(messageId)
    }
@@ -1015,11 +1030,12 @@ index 325a306..e8f51cb 100644
 +  private async syncCommandPanels(scope: QQ.PanelScope, items: QQ.PanelItem[]) {
 +    const managed: QQ.PanelRecord[] = []
 +    let cursor = ''
-+    do {
++    for (;;) {
 +      const page = await this.internal.getPanels({ scope, cursor, limit: 50 })
-+      managed.push(...page.records.filter((record) => record.panel.remark === QQBot.panelRemark))
-+      cursor = page.next_cursor
-+    } while (cursor)
++      managed.push(...(page?.records ?? []).filter((record) => record.panel?.remark === QQBot.panelRemark))
++      cursor = page?.next_cursor || ''
++      if (!cursor || page?.is_end) break
++    }
 +    const caps = QQBot.panelItemCaps
 +    const desired: QQ.PanelItem[][] = []
 +    for (let i = 0; i < items.length; i += caps.items) {
@@ -1033,7 +1049,7 @@ index 325a306..e8f51cb 100644
 +        await this.internal.deletePanel(record.panel_id)
 +        continue
 +      }
-+      if (JSON.stringify(record.panel.items ?? []) === JSON.stringify(panelItems)) continue
++      if (samePanelItems(record.panel?.items, panelItems)) continue
 +      await this.internal.updatePanel(record.panel_id, {
 +        panel: { items: panelItems, remark: QQBot.panelRemark },
 +      })
@@ -1272,7 +1288,7 @@ index 68e3885..ef52a01 100644
          srv_send_msg: !!send,
        })
 diff --git a/src/types.ts b/src/types.ts
-index 47feeca..58af66b 100644
+index 47feeca..9197e93 100644
 --- a/src/types.ts
 +++ b/src/types.ts
 @@ -1368,8 +1368,8 @@ export enum ChatType {
@@ -1300,9 +1316,9 @@ index 47feeca..58af66b 100644
  }
  
 +export interface GroupMemberList {
-+  members: GroupMember[]
++  members?: GroupMember[]
 +  /** 空串表示已到末页 */
-+  next_cursor: string
++  next_cursor?: string
 +}
 +
 +export interface RemoveGuildMembersRequest {
@@ -1322,8 +1338,8 @@ index 47feeca..58af66b 100644
 +}
 +
 +export interface GroupMemberBlacklist {
-+  users: GroupBlacklistUser[]
-+  next_cursor: string
++  users?: GroupBlacklistUser[]
++  next_cursor?: string
 +}
 +
 +export interface UpdateMemberBlacklistRequest {
@@ -1376,7 +1392,7 @@ index 47feeca..58af66b 100644
 +  scope: PanelScope
 +  /** all 全局配置, specific 指定用户/群生效（仅 c2c/group） */
 +  target_type: 'all' | 'specific'
-+  panel: Panel
++  panel?: Panel
 +  created_at?: string
 +  updated_at?: string
 +  version?: number
@@ -1387,10 +1403,10 @@ index 47feeca..58af66b 100644
 +}
 +
 +export interface PanelList {
-+  records: PanelRecord[]
++  records?: PanelRecord[]
 +  /** 空串表示已到末页 */
-+  next_cursor: string
-+  is_end: boolean
++  next_cursor?: string
++  is_end?: boolean
 +}
 +
 +export interface CreatePanelRequest {
@@ -1461,9 +1477,9 @@ index 47feeca..58af66b 100644
 +}
 +
 +export interface JoinApprovalStrategyList {
-+  strategies: JoinApprovalStrategy[]
++  strategies?: JoinApprovalStrategy[]
 +  /** 空串表示已到末页 */
-+  next_cursor: string
++  next_cursor?: string
 +}
 +
 +export interface CreateJoinApprovalStrategyRequest {
